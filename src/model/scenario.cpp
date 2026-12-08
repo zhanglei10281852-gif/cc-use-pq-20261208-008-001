@@ -74,6 +74,67 @@ void print_rect(std::ostream& out, Rect r) {
     out << r.x0 << ' ' << r.y0 << ' ' << r.x1 << ' ' << r.y1;
 }
 
+bool flag_word(const std::string& text, bool& value) {
+    if (text == "on" || text == "true" || text == "yes" || text == "1") {
+        value = true;
+        return true;
+    }
+    if (text == "off" || text == "false" || text == "no" || text == "0") {
+        value = false;
+        return true;
+    }
+    return false;
+}
+
+double number_token(const std::string& text, const char* why) {
+    std::istringstream numeric(text);
+    numeric.imbue(std::locale::classic());
+    double value = 0;
+    std::string tail;
+    if (!(numeric >> value) || (numeric >> tail) || !std::isfinite(value))
+        throw std::runtime_error(why);
+    return value;
+}
+
+// Consume the optional anti-oscillation tail shared by the `clock` line
+// (`... iterations stabilize [guard_scale] [max_substep]`) and the standalone
+// `stabilize` directive (`stabilize [on|off] [guard_scale] [max_substep]`).
+void read_stabilization_tail(std::istringstream& row, Numerics& numerics, bool standalone) {
+    std::string word;
+    if (!(row >> word)) {
+        if (standalone) numerics.stabilize = true;
+        return;
+    }
+    enum class Stage { scale, cap, done };
+    Stage stage = Stage::scale;
+    bool enabled = true;
+    if (flag_word(word, enabled)) {
+        numerics.stabilize = enabled;
+    } else if (word == "stabilize" || word == "guard" || word == "oscillation" ||
+               word == "anti_oscillation" || word == "anti-oscillation") {
+        numerics.stabilize = true;
+    } else {
+        // Numeric shorthand: the first number is the guard scale and turns
+        // the setting on; the next number, if any, is the substep cap.
+        numerics.stabilize = true;
+        numerics.guard_scale = number_token(word, "invalid stabilization guard scale");
+        stage = Stage::cap;
+    }
+    std::string token;
+    while (row >> token) {
+        const double value = number_token(token, "invalid stabilization parameter");
+        if (stage == Stage::scale) {
+            numerics.guard_scale = value;
+            stage = Stage::cap;
+        } else if (stage == Stage::cap) {
+            numerics.max_substep = value;
+            stage = Stage::done;
+        } else {
+            throw std::runtime_error("unexpected tokens in stabilization setting");
+        }
+    }
+}
+
 struct CaseReader {
     Case output;
     std::set<std::string> singleton;
@@ -107,6 +168,10 @@ struct CaseReader {
             auto& n = output.numerics;
             require(bool(row >> n.step >> n.output >> n.end >> n.relative_tolerance >> n.iterations),
                     "expected step, output interval, end time, relative tolerance, iteration limit");
+            read_stabilization_tail(row, n, false);
+        } else if (tag == "stabilize" || tag == "anti_oscillation" || tag == "anti-oscillation") {
+            global("stabilize");
+            read_stabilization_tail(row, output.numerics, true);
         } else if (tag == "tile") {
             require(output.phases.empty(), "tiles must precede phases");
             Tile tile{read_rect(row), {}};
@@ -186,6 +251,9 @@ void validate(const Case& input) {
     require(n.end / std::min(n.step, n.output) <= max_steps / 2, "requested clock exceeds step budget");
     require(interval(n.relative_tolerance, 1e-14, 1e-3) && n.iterations >= 1 && n.iterations <= 20000,
             "invalid linear solver tolerance or iteration limit");
+    require(interval(n.guard_scale, 1e-6, 100.), "stabilization guard scale outside supported range");
+    require(n.max_substep == 0. || interval(n.max_substep, 1e-12, 1e7),
+            "stabilization substep cap outside supported range");
     require(input.tiles.size() <= 256 && input.probes.size() <= 128 && input.phases.size() <= 4096,
             "case exceeds supported counts");
     require(!input.phases.empty() && input.phases.front().start == 0., "first phase must start at zero");
@@ -249,7 +317,9 @@ Case read_case(std::istream& stream) {
         }
     }
     require(stream.eof(), "failed to read case");
-    require(parser.singleton.size() == 4, "case needs grid, initial, substrate and clock");
+    require(parser.singleton.count("grid") != 0 && parser.singleton.count("initial") != 0 &&
+            parser.singleton.count("substrate") != 0 && parser.singleton.count("clock") != 0,
+            "case needs grid, initial, substrate and clock");
     validate(parser.output);
     return parser.output;
 }
@@ -261,6 +331,14 @@ void write_case(std::ostream& out, const Case& c) {
     out << "substrate " << c.substrate.conductivity << ' ' << c.substrate.volumetric_capacity << '\n';
     const auto& n = c.numerics;
     out << "clock " << n.step << ' ' << n.output << ' ' << n.end << ' ' << n.relative_tolerance << ' ' << n.iterations << '\n';
+    if (n.stabilize) {
+        out << "stabilize on";
+        if (n.guard_scale != 1.0 || n.max_substep != 0.0) {
+            out << ' ' << n.guard_scale;
+            if (n.max_substep != 0.0) out << ' ' << n.max_substep;
+        }
+        out << '\n';
+    }
     for (const auto& tile : c.tiles) {
         out << "tile ";
         print_rect(out, tile.region);

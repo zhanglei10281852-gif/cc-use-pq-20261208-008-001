@@ -1,0 +1,73 @@
+# CLI acceptance for the optional anti-oscillation setting.
+# Runs both stiff acceptance cases (the setting is enabled inside the case
+# files), checks the 2x2 report lattice and envelope column, and enforces
+# the 192x128 ordinary-build 64 MiB peak RSS budget.  ENFORCE_RSS is off in
+# the ASan build, where RSS is naturally larger; the sanitizer run itself is
+# the boundary/lifetime regression.
+file(MAKE_DIRECTORY "${WORK}")
+
+function(run_ok)
+  execute_process(COMMAND "${TOOL}" ${ARGN}
+                  RESULT_VARIABLE code OUTPUT_VARIABLE output ERROR_VARIABLE log)
+  if(NOT code EQUAL 0)
+    message(FATAL_ERROR "CLI ${ARGN} failed: ${code} ${log}")
+  endif()
+  set(last_log "${log}" PARENT_SCOPE)
+  set(last_output "${output}" PARENT_SCOPE)
+endfunction()
+
+run_ok(run "${EX2}" --csv "${WORK}/stiff2.csv")
+file(STRINGS "${WORK}/stiff2.csv" ex2_lines)
+list(LENGTH ex2_lines ex2_count)
+# Header plus the initial frame (ordinal 0) and four report frames at 2/4/6/8 s.
+if(NOT ex2_count EQUAL 6)
+  message(FATAL_ERROR "stiff-2x2 CSV must hold header plus five frame rows, got ${ex2_count}")
+endif()
+foreach(line ${ex2_lines})
+  if(line MATCHES "^[0-9]+,")
+    string(REPLACE "," ";" fields "${line}")
+    list(GET fields 3 min_c)
+    list(GET fields 4 max_c)
+    if(min_c LESS 19.9999999 OR max_c GREATER 40.0000001)
+      message(FATAL_ERROR "stiff-2x2 envelope violated: min=${min_c} max=${max_c}")
+    endif()
+  endif()
+endforeach()
+
+run_ok(run "${LAYER}" --csv "${WORK}/layer.csv" --field "${WORK}/layer.field.csv")
+message(STATUS "layered 192x128 solve ${last_log}")
+file(STRINGS "${WORK}/layer.csv" layer_lines)
+list(LENGTH layer_lines layer_count)
+# Header plus initial frame and four report frames at 0.5/1/1.5/2 s.
+if(NOT layer_count EQUAL 6)
+  message(FATAL_ERROR "layered CSV must hold header plus five frame rows, got ${layer_count}")
+endif()
+foreach(line ${layer_lines})
+  if(line MATCHES "^[0-9]+,")
+    string(REPLACE "," ";" fields "${line}")
+    list(LENGTH fields field_cols)
+    if(field_cols LESS 40)
+      message(FATAL_ERROR "layered CSV row has only ${field_cols} columns (expected 40)")
+    endif()
+    list(GET fields 3 min_c)
+    list(GET fields 4 max_c)
+    if(min_c LESS 19.9999999 OR max_c GREATER 40.0000001)
+      message(FATAL_ERROR "layered envelope violated at report: min=${min_c} max=${max_c}")
+    endif()
+  endif()
+endforeach()
+file(STRINGS "${WORK}/layer.field.csv" field_lines)
+list(LENGTH field_lines field_count)
+if(NOT field_count EQUAL 24577)
+  message(FATAL_ERROR "layered field export must hold header plus 24576 cells, got ${field_count}")
+endif()
+
+if(ENFORCE_RSS)
+  if(NOT last_log MATCHES "peak_rss_kib ([0-9]+)")
+    message(FATAL_ERROR "release memory observation missing: ${last_log}")
+  endif()
+  if(CMAKE_MATCH_1 GREATER 65536)
+    message(FATAL_ERROR "192 x 128 layered ordinary run exceeded 64 MiB RSS: ${CMAKE_MATCH_1} KiB")
+  endif()
+  message(STATUS "layered peak RSS ${CMAKE_MATCH_1} KiB (budget 65536)")
+endif()

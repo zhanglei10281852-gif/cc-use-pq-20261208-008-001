@@ -133,4 +133,60 @@ HeatStep Integrator::step(const Forcing& phase, double from, double to, Field& s
     return audit;
 }
 
+DecayGuard decay_guard(const Mesh& mesh, const Forcing& forcing, double guard_scale) {
+    if (!std::isfinite(guard_scale) || guard_scale <= 0.)
+        throw std::invalid_argument("stabilization guard scale must be finite and positive");
+    if (forcing.loss.size() != mesh.size())
+        throw std::invalid_argument("forcing loss size mismatch");
+    DecayGuard guard{};
+    for (std::size_t i = 0; i < mesh.size(); ++i) {
+        const double rate = (mesh.diagonal[i] + forcing.loss[i]) / mesh.mass[i];
+        if (!std::isfinite(rate) || rate <= 0.)
+            throw std::runtime_error("phase has a nonpositive or nonfinite decay rate");
+        if (rate > guard.rate) {
+            guard.rate = rate;
+            guard.cell = i;
+        }
+    }
+    // In the centered update the coefficients multiplying the old field are
+    // m_i - dt/2 * G_i (diagonal) and dt/2 * g_ij (neighbours).  Requiring
+    // dt <= 2 / max_i(G_i/m_i) keeps every old-state coefficient
+    // non-negative; the CN step then obeys the discrete envelope bound for
+    // a source-free phase with constant edge drives.
+    guard.step = (2. / guard.rate) * guard_scale;
+    if (!std::isfinite(guard.step) || guard.step <= 0.)
+        throw std::runtime_error("stabilization guard step is not finite");
+    return guard;
+}
+
+std::vector<double> substep_ends(const Numerics& settings, const DecayGuard& guard,
+                                 double from, double to) {
+    if (!(std::isfinite(from) && std::isfinite(to) && to > from))
+        throw std::invalid_argument("invalid substep interval");
+    std::vector<double> ends;
+    const double span = to - from;
+    double cap = 0.;
+    if (settings.stabilize) {
+        cap = guard.step;
+        if (settings.max_substep > 0.) cap = std::min(cap, settings.max_substep);
+        if (!std::isfinite(cap) || cap <= 0.)
+            throw std::runtime_error("stabilization produced an invalid substep cap");
+    }
+    if (cap <= 0. || span <= cap) {
+        ends.push_back(to);
+        return ends;
+    }
+    std::size_t pieces = static_cast<std::size_t>(std::ceil(span / cap));
+    if (pieces < 1) pieces = 1;
+    // Rounding must never leave an equal piece slightly above the cap.
+    while (span / static_cast<double>(pieces) > cap) ++pieces;
+    if (pieces > max_steps)
+        throw std::runtime_error("stabilization substep count exceeds the step budget");
+    const double length = span / static_cast<double>(pieces);
+    ends.reserve(pieces);
+    for (std::size_t k = 1; k <= pieces; ++k)
+        ends.push_back(k == pieces ? to : from + length * static_cast<double>(k));
+    return ends;
+}
+
 } // namespace thermal

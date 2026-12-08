@@ -1,13 +1,16 @@
 #include "thermal/inspection.hpp"
 #include "thermal/run.hpp"
 #include <charconv>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <locale>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <system_error>
 #ifdef __linux__
@@ -22,11 +25,15 @@ constexpr std::string_view usage =
     "Usage: coldplate inspect CASE\n"
     "       coldplate verify CASE CHECKPOINT\n"
     "       coldplate run CASE [--csv PATH] [--field PATH] [--checkpoint PATH]\n"
-    "                           [--resume PATH] [--frames COUNT]\n";
+    "                           [--resume PATH] [--frames COUNT]\n"
+    "                           [--stabilize] [--guard-scale F] [--max-substep S]\n";
 
 struct Outputs {
     fs::path csv, field, checkpoint, resume;
     std::optional<std::size_t> frames;
+    bool stabilize = false;
+    std::optional<double> guard_scale;
+    std::optional<double> max_substep;
 };
 
 std::size_t report_count(std::string_view value) {
@@ -37,15 +44,41 @@ std::size_t report_count(std::string_view value) {
     return number;
 }
 
+double option_number(std::string_view value, const char* flag) {
+    std::string text(value);
+    std::istringstream input(text);
+    input.imbue(std::locale::classic());
+    double number = 0;
+    std::string tail;
+    if (!(input >> number) || (input >> tail) || !std::isfinite(number))
+        throw std::invalid_argument(std::string("invalid numeric value for ") + flag);
+    return number;
+}
+
 Outputs options(int argc, char** argv) {
     Outputs result;
-    for (int i = 3; i < argc; i += 2) {
+    for (int i = 3; i < argc; ++i) {
         const std::string_view flag = argv[i];
+        if (flag == "--stabilize" || flag == "--anti-oscillation") {
+            result.stabilize = true;
+            continue;
+        }
         if (i + 1 == argc || std::string_view(argv[i + 1]).empty())
             throw std::invalid_argument("missing value for " + std::string(flag));
+        const std::string_view value = argv[++i];
         if (flag == "--frames") {
             if (result.frames) throw std::invalid_argument("repeated report limit");
-            result.frames = report_count(argv[i + 1]);
+            result.frames = report_count(value);
+            continue;
+        }
+        if (flag == "--guard-scale") {
+            if (result.guard_scale) throw std::invalid_argument("repeated guard scale");
+            result.guard_scale = option_number(value, "--guard-scale");
+            continue;
+        }
+        if (flag == "--max-substep") {
+            if (result.max_substep) throw std::invalid_argument("repeated substep cap");
+            result.max_substep = option_number(value, "--max-substep");
             continue;
         }
         fs::path* target = nullptr;
@@ -55,7 +88,7 @@ Outputs options(int argc, char** argv) {
         else if (flag == "--resume") target = &result.resume;
         else throw std::invalid_argument("unknown option " + std::string(flag));
         if (!target->empty()) throw std::invalid_argument("repeated option " + std::string(flag));
-        *target = fs::path(argv[i + 1]);
+        *target = fs::path(std::string(value));
     }
     return result;
 }
@@ -110,7 +143,17 @@ void check_output(std::ofstream& file, const char* message) {
 
 void run_simulation(const fs::path& input, const Outputs& settings) {
     check_paths(input, settings);
-    thermal::Run run(load(input));
+    thermal::Case config = load(input);
+    if (settings.stabilize) config.numerics.stabilize = true;
+    if (settings.guard_scale) {
+        config.numerics.guard_scale = *settings.guard_scale;
+        config.numerics.stabilize = true;
+    }
+    if (settings.max_substep) {
+        config.numerics.max_substep = *settings.max_substep;
+        config.numerics.stabilize = true;
+    }
+    thermal::Run run(std::move(config));
     if (!settings.resume.empty()) restore(run, settings.resume);
 
     std::ofstream output;

@@ -1,0 +1,21 @@
+# Stiff power-off acceptance: source-free 2x2 plate.
+# All four outer edges are held at the cooling-side temperature 20 C; the
+# whole plate starts at 40 C and there is no in-segment load or external
+# heat flux.  The 2 s clock step is far above the CN non-oscillation bound
+# (inspect reports suggested_step ~0.333 s), so an unguarded centered step
+# overshoots the edge envelope (the first report can read ~8 C, which the
+# bench would flag as a failed sensor).  `stabilize on` subdivides every
+# advancement interval into envelope-safe CN subintervals while keeping the
+# report lattice, phase labels, edge ledgers and probe dwell semantics.
+grid 2 2 0.2 0.2 0.01
+initial 40
+substrate 2000 200000
+clock 2.0 2.0 8.0 1e-13 400
+stabilize on
+probe corner 0 0 0.1 0.1 25
+probe bulk 0 0 0.2 0.2 25
+phase 0
+side west temperature 20
+side east temperature 20
+side south temperature 20
+side north temperature 20

@@ -1,0 +1,26 @@
+# Stiff acceptance: mixed thin-layer 192 x 128 coupon.
+# Source-free power-off segment: uniform 40 C start, every outer edge held
+# at a constant 20 C, no in-segment load and no external heat flux.  The
+# one- and two-cell-thick material strips combine high conductivity with low
+# volumetric capacity, so the CN decay bound is much tighter than the
+# 0.5 s clock step and an unguarded long step oscillates across the 20 C
+# cooling-side floor.  `stabilize on` adds the guarded CN subintervals; the
+# ordinary Release build stays well inside the 64 MiB peak RSS budget.
+grid 192 128 0.64 0.48 0.012
+initial 40
+substrate 165 2300000
+clock 0.5 0.5 2.0 1e-13 400
+stabilize on
+tile 0.02 0.100 0.62 0.104 420 350000
+tile 0.04 0.300 0.60 0.306 95 1200000
+tile 0.300 0.02 0.304 0.46 300 800000
+tile 0.10 0.400 0.20 0.405 600 250000
+probe layer_a 0.20 0.096 0.40 0.108 30
+probe core 0.0 0.0 0.64 0.48 35
+probe west_edge 0.0 0.20 0.024 0.28 25
+probe corner22 0.0005 0.0005 0.0028 0.0032 22
+phase 0
+side west temperature 20
+side east temperature 20
+side south temperature 20
+side north temperature 20

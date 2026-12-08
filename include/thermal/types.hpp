@@ -56,6 +56,18 @@ struct Numerics {
     double end = 0;
     double relative_tolerance = 1e-11;
     std::size_t iterations = 400;
+    // Optional anti-oscillation advancement. When enabled, every nominal
+    // CN interval is split into accepted subintervals no longer than the
+    // envelope-safe guard  guard_scale * 2 / max(decay rate).  The default
+    // (false) keeps the historical single-step CN schedule byte-for-byte.
+    bool stabilize = false;
+    // Alternative spelling of the same switch for callers that prefer the
+    // physical name; Run normalizes it into `stabilize`.
+    bool anti_oscillation = false;
+    double guard_scale = 1.0;
+    // Absolute cap on an internal subinterval in seconds; 0 disables the
+    // extra cap and uses only the decay-rate guard.
+    double max_substep = 0;
 };
 
 struct Case {

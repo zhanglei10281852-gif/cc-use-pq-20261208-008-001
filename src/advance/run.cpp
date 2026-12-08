@@ -23,6 +23,9 @@ bool close(double first, double second) {
 Run::Run(Case input)
     : input_(checked(std::move(input))), mesh_(input_), monitor_(mesh_, input_.probes),
       integrator_(mesh_, input_.numerics), phase_cache_(input_.phases.size()), initial_energy_(0.) {
+    if (input_.numerics.anti_oscillation) input_.numerics.stabilize = true;
+    if (input_.numerics.stabilize && input_.numerics.relative_tolerance > 1e-13)
+        integrator_.set_relative_tolerance(1e-13);
     state_.field.assign(mesh_.size(), input_.initial);
     state_.probes = monitor_.initial(state_.field);
     initial_energy_ = mesh_.energy(state_.field);
@@ -69,16 +72,31 @@ Frame Run::next() {
         const auto phase = phase_index(state_.time);
         const double phase_end = phase + 1 < input_.phases.size()
                                ? input_.phases[phase + 1].start : input_.numerics.end;
-        const double next_time = std::min({goal, phase_end, state_.time + input_.numerics.step});
+        const double nominal = std::min({goal, phase_end, state_.time + input_.numerics.step});
         select_phase(phase);
-        try {
-            const auto heat = integrator_.step(forcing_, state_.time, next_time, state_.field);
-            monitor_.accept(heat, state_.field, state_.balance, state_.probes);
-        } catch (const std::exception& failure) {
-            throw std::runtime_error("phase " + std::to_string(phase) +
-                                     " at time " + std::to_string(state_.time) + ": " + failure.what());
+        // Optional anti-oscillation setting: split this phase-clipped nominal
+        // interval into actually accepted CN subintervals.  Report lattice,
+        // phase attribution and ledger endpoints are untouched; every
+        // subinterval still goes through the same integrator/monitor path so
+        // edge heat and probe dwell come from the accepted pieces.
+        const DecayGuard guard = decay_guard(mesh_, forcing_, input_.numerics.guard_scale);
+        const std::vector<double> ends =
+            substep_ends(input_.numerics, guard, state_.time, nominal);
+        double cursor = state_.time;
+        for (double end : ends) {
+            if (state_.balance.steps == max_steps)
+                throw std::runtime_error("run exceeded step budget");
+            try {
+                const auto heat = integrator_.step(forcing_, cursor, end, state_.field);
+                monitor_.accept(heat, state_.field, state_.balance, state_.probes);
+            } catch (const std::exception& failure) {
+                throw std::runtime_error("phase " + std::to_string(phase) +
+                                         " at time " + std::to_string(cursor) + ": " + failure.what());
+            }
+            cursor = end;
+            state_.time = end;
         }
-        state_.time = next_time;
+        state_.time = nominal;
     }
     ++state_.ordinal;
     return frame();

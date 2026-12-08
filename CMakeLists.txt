@@ -47,4 +47,18 @@ if(BUILD_TESTING)
     -DWORK=${CMAKE_CURRENT_BINARY_DIR}/cli-fixture
     -DENFORCE_RSS=$<NOT:$<BOOL:${THERMAL_ASAN}>>
     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli.cmake)
+
+  add_executable(test_anti_oscillation tests/anti_oscillation.cpp)
+  target_link_libraries(test_anti_oscillation PRIVATE thermal_core)
+  target_compile_definitions(test_anti_oscillation PRIVATE
+    COLDPLATE_EXAMPLES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/examples\")
+  add_test(NAME anti_oscillation COMMAND test_anti_oscillation)
+
+  add_test(NAME stiff_cli COMMAND ${CMAKE_COMMAND}
+    -DTOOL=$<TARGET_FILE:coldplate>
+    -DEX2=${CMAKE_CURRENT_SOURCE_DIR}/examples/stiff-2x2.plate
+    -DLAYER=${CMAKE_CURRENT_SOURCE_DIR}/examples/stiff-layered-192x128.plate
+    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/stiff-cli-fixture
+    -DENFORCE_RSS=$<NOT:$<BOOL:${THERMAL_ASAN}>>
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/stiff_cli.cmake)
 endif()
